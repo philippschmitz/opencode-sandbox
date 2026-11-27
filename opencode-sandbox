@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CMD=opencode
+IMAGE=opencode-arch
+SANDBOX_DIR="$HOME/.local/share/opencode-sandbox"
+
+IMAGE_DIR="$SANDBOX_DIR/image"
+SANDBOX_HOME="$SANDBOX_DIR/home"
+
+mkdir -p "$SANDBOX_HOME"
+
+# Refuse to run in $HOME or / by accident
+if [ "$PWD" = "$HOME" ] || [ "$PWD" = "/" ]; then
+  echo "Refusing to run in $PWD" >&2
+  exit 1
+fi
+
+# Check for Containerfile
+if [ ! -f "$IMAGE_DIR/Containerfile" ] && [ ! -f "$IMAGE_DIR/Dockerfile" ]; then
+  echo "No Containerfile found in $IMAGE_DIR" >&2
+  exit 1
+fi
+
+# Update podman container on start, use --update to force rebuild
+build_args=(--pull=newer)
+
+if [ "${1:-}" = "--update" ]; then
+  shift
+  build_args+=(--no-cache)
+fi
+
+podman build "${build_args[@]}" -t "$IMAGE" "$IMAGE_DIR" || echo "Build failed, using existing image" >&2
+
+# Podman arguments
+args=(
+  --rm -it
+  --userns=keep-id --user "$(id -u):$(id -g)"
+  --cap-drop=all --security-opt no-new-privileges
+  --read-only --tmpfs /tmp
+  --pids-limit=512 --memory=4g
+  -e HOME=/home/agent
+  -v "$SANDBOX_HOME":/home/agent
+  -v "$PWD":/work -w /work
+)
+
+# Mount git hooks read only
+[ -d .git/hooks ] && args+=(-v "$PWD/.git/hooks":/work/.git/hooks:ro)
+[ -f .git/config ] && args+=(-v "$PWD/.git/config":/work/.git/config:ro)
+
+# Run
+exec podman run "${args[@]}" "$IMAGE" "$CMD" "$@"
+
